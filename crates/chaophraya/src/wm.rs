@@ -948,6 +948,9 @@ impl State {
                     return Err(format!("{name} is the only usable output"));
                 }
                 self.set_parked(i, *park);
+                // Commands run after this sequence's init_outputs: give an
+                // unparked output its workspace now, not at the next sequence.
+                self.init_outputs();
             }
             Command::UrgentAppId(name) => {
                 let name = name.to_lowercase();
