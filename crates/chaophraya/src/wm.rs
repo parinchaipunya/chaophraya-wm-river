@@ -1780,9 +1780,14 @@ impl State {
             }
         }
         for w in self.windows.values_mut() {
-            if w.floating {
-                w.float.w = w.dims.0.max(1);
-                w.float.h = w.dims.1.max(1);
+            // Remember the size a floating window really has (after a resize
+            // or the app's own choice), but only once it has one: before its
+            // first commit it is 0x0, and remembering that would ask the app
+            // for 1x1 in the next sequence (GTK apps then shrink to their
+            // minimum size instead of taking the rule's size).
+            if w.floating && w.dims.0 > 0 && w.dims.1 > 0 {
+                w.float.w = w.dims.0;
+                w.float.h = w.dims.1;
             }
             if let (Some((x, y)), Some(true)) = (w.target, w.shown) {
                 w.node.set_position(x, y);

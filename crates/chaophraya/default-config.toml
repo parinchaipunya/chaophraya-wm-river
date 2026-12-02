@@ -42,7 +42,7 @@ title_separator = "#2e3440"
 [bindings]
 "Super+Return" = "spawn foot"
 "Super+q" = "kill"
-"Super+d" = "spawn fuzzel"
+"Super+d" = "spawn rofi -show drun"
 "Super+Shift+r" = "reload"
 "Super+Shift+Ctrl+q" = "exit"
 
