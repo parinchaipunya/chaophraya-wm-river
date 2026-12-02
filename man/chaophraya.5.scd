@@ -121,6 +121,9 @@ Colours are *"#rrggbb"* or *"#rrggbbaa"*.
 |  *urgent*
 :  border of a window marked urgent
 :  *#d08770*
+|  *sticky*
+:  border of a sticky window without focus (focused: *focused*)
+:  *#5fb3b3*
 |  *focused_title*, *focused_title_text*
 :  title bar of the focused window
 :  *#ff6b00*, *#ececec*

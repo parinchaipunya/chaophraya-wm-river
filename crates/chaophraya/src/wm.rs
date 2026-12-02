@@ -1704,6 +1704,10 @@ impl State {
                     colors.focused
                 } else if w.urgent {
                     colors.urgent
+                } else if w.sticky {
+                    // Sticky windows keep their own colour while unfocused,
+                    // so it's clear which windows follow you around.
+                    colors.sticky
                 } else {
                     colors.unfocused
                 };

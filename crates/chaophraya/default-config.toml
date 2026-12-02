@@ -27,6 +27,7 @@ park_outputs_except = []
 focused = "#ff6b00"
 unfocused = "#505050"
 urgent = "#d08770"
+sticky = "#5fb3b3"          # sticky windows without focus
 focused_title = "#ff6b00"
 focused_title_text = "#ececec"
 active_title = "#5f5f5f"
