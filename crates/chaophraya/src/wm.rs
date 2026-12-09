@@ -1,5 +1,6 @@
 //! Window manager state and the river manage/render cycle.
 
+use std::time::{Duration, Instant};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::process::Child;
 
@@ -116,8 +117,9 @@ struct Seat {
     new_bindings: bool,
     removed: bool,
     xkb: Vec<(RiverXkbBindingV1, Command)>,
-    /// Parallel to `xkb`: stays active on the lock screen, and its mode.
-    xkb_meta: Vec<(bool, Option<String>)>,
+    /// Parallel to `xkb`: stays active on the lock screen, its mode, and
+    /// whether it repeats while held.
+    xkb_meta: Vec<(bool, Option<String>, bool)>,
     /// (locked, mode) the enabled/disabled bindings currently reflect.
     bindings_state: Option<(bool, String)>,
     pointer: Vec<RiverPointerBindingV1>,
@@ -134,6 +136,12 @@ struct Seat {
     op_release: bool,
     ptr_action: Option<u32>,
     focus_sent: Option<Option<WinId>>,
+    /// Hand the keyboard to the focused window again: clear focus in this
+    /// sequence and focus it in the next (see `apply_focus`).
+    force_refocus: bool,
+    /// Focus last moved by the pointer passing over a window, which may have
+    /// been during a drag and drop that kept the keyboard where it was.
+    hover_focus: Option<WinId>,
 }
 
 /// A command waiting for the next manage sequence; `client` gets the reply.
@@ -169,6 +177,8 @@ pub struct State {
     pub queue: Vec<Pending>,
     /// Key bindings pressed per seat, run in the next manage sequence.
     binding_actions: HashMap<ObjectId, Vec<Command>>,
+    /// The held key binding that repeats, and when it runs next.
+    repeating: Option<Repeat>,
     /// Replies for IPC clients produced during the last manage sequence.
     pub replies: Vec<(u64, String)>,
     pub state_changed: bool,
@@ -226,6 +236,7 @@ impl State {
             focused_output: None,
             queue: Vec::new(),
             binding_actions: HashMap::new(),
+            repeating: None,
             replies: Vec::new(),
             state_changed: true,
             children: Vec::new(),
@@ -260,6 +271,18 @@ impl State {
     pub fn notify_error(&mut self, msg: &str) {
         match std::process::Command::new("notify-send")
             .args(["-u", "critical", "-a", "chaophraya", "chaophraya", msg])
+            .spawn()
+        {
+            Ok(child) => self.children.push(child),
+            Err(e) => eprintln!("chaophraya: notify-send: {e}"),
+        }
+    }
+
+    /// Like notify_error, a few seconds from now: at startup the notification
+    /// daemon may not run yet (D-Bus starts it on demand by then).
+    pub fn notify_error_later(&mut self, msg: &str) {
+        match std::process::Command::new("sh")
+            .args(["-c", "sleep 3; exec notify-send -u critical -a chaophraya chaophraya \"$0\"", msg])
             .spawn()
         {
             Ok(child) => self.children.push(child),
@@ -1382,6 +1405,7 @@ impl State {
             for (b, _) in seat.xkb.drain(..) {
                 b.destroy();
             }
+            self.repeating = None;
             seat.xkb_meta.clear();
             for b in seat.pointer.drain(..) {
                 b.destroy();
@@ -1391,7 +1415,7 @@ impl State {
                 // Match against the first layout so bindings survive layout switches.
                 proxy.set_layout_override(0);
                 seat.xkb.push((proxy, b.command.clone()));
-                seat.xkb_meta.push((b.locked, b.mode.clone()));
+                seat.xkb_meta.push((b.locked, b.mode.clone(), b.repeat));
             }
             for button in [BTN_LEFT, BTN_RIGHT] {
                 let p = seat.proxy.get_pointer_binding(button, self.config.floating_mod, qh, seat.proxy.id());
@@ -1406,7 +1430,7 @@ impl State {
         let mode = if locked { "default".to_string() } else { self.mode.clone() };
         let want = (locked, mode.clone());
         for seat in self.seats.iter_mut().filter(|s| s.bindings_state.as_ref() != Some(&want)) {
-            for ((b, _), (b_locked, b_mode)) in seat.xkb.iter().zip(&seat.xkb_meta) {
+            for ((b, _), (b_locked, b_mode, _)) in seat.xkb.iter().zip(&seat.xkb_meta) {
                 let on = b_mode.as_deref().unwrap_or("default") == mode && (!locked || *b_locked);
                 if on { b.enable() } else { b.disable() }
             }
@@ -1414,6 +1438,7 @@ impl State {
                 if locked { p.disable() } else { p.enable() }
             }
             seat.bindings_state = Some(want.clone());
+            self.repeating = None;
         }
     }
 
@@ -1496,6 +1521,16 @@ impl State {
         for si in 0..self.seats.len() {
             // Clicks focus (and raise) the window.
             if let Some(id) = self.seats[si].interacted.take() {
+                // The first click on a window that got focus by the pointer
+                // passing over it sends the focus again: that may have been
+                // during a drag and drop, and then the keyboard stayed with
+                // the window the drag started in (wlroots ignores focus
+                // changes during a drag, and river skips focusing a window it
+                // thinks is focused already).
+                let hover = self.seats[si].hover_focus.take();
+                if hover == Some(id) && self.focused == Some(id) && self.seats[si].focus_sent == Some(Some(id)) {
+                    self.seats[si].force_refocus = true;
+                }
                 if self.windows.contains_key(&id) {
                     self.set_focus(Some(id));
                 }
@@ -1506,6 +1541,9 @@ impl State {
                 if let Some(id) = self.seats[si].hovered {
                     let visible = self.windows.get(&id).is_some_and(|w| w.shown == Some(true));
                     if visible && matches!(self.seats[si].op, Op::None) {
+                        if self.focused != Some(id) {
+                            self.seats[si].hover_focus = Some(id);
+                        }
                         self.set_focus(Some(id));
                     }
                 }
@@ -1739,6 +1777,15 @@ impl State {
         for seat in &mut self.seats {
             if seat.layer_exclusive {
                 seat.focus_sent = None;
+                continue;
+            }
+            // river applies only the last focus request of a sequence and
+            // ignores one for the window it has focused, so clear it now and
+            // focus again in the next sequence.
+            if std::mem::take(&mut seat.force_refocus) && focused.is_some() {
+                seat.proxy.clear_focus();
+                seat.focus_sent = None;
+                self.refocus = true;
                 continue;
             }
             if seat.focus_sent == Some(focused) {
@@ -1987,7 +2034,8 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                 "river_window_manager_v1" => {
                     state.exit = Some(format!("river_window_manager_v1 v{version} is too old (need 4)"));
                 }
-                "river_xkb_bindings_v1" => state.xkb = Some(registry.bind(name, 1, qh, ())),
+                // v2 tells us when to stop repeating a held binding.
+                "river_xkb_bindings_v1" => state.xkb = Some(registry.bind(name, version.min(2), qh, ())),
                 "river_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, 1, qh, ())),
                 "wl_compositor" if version >= 4 => state.compositor = Some(registry.bind(name, 4, qh, ())),
                 "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
@@ -2129,6 +2177,8 @@ impl Dispatch<RiverWindowManagerV1, ()> for State {
                     op_release: false,
                     ptr_action: None,
                     focus_sent: None,
+                    force_refocus: false,
+                    hover_focus: None,
                 });
             }
         }
@@ -2290,6 +2340,41 @@ impl Dispatch<RiverSeatV1, ()> for State {
     }
 }
 
+/// A held key binding that repeats (see `State::repeat_due`).
+struct Repeat {
+    seat: ObjectId,
+    binding: RiverXkbBindingV1,
+    cmd: Command,
+    next: Instant,
+}
+
+impl State {
+    /// Milliseconds until the held binding repeats, for the event loop's poll.
+    pub fn repeat_timeout(&self) -> Option<i32> {
+        let r = self.repeating.as_ref()?;
+        Some(r.next.saturating_duration_since(Instant::now()).as_millis().min(i32::MAX as u128) as i32)
+    }
+
+    /// Queue the held binding's command again when its time has come; true
+    /// when a manage sequence is needed to run it.
+    pub fn repeat_due(&mut self) -> bool {
+        let now = Instant::now();
+        let rate = self.config.keyboard.repeat_rate.max(1) as u64;
+        let Some(r) = self.repeating.as_mut() else { return false };
+        if now < r.next {
+            return false;
+        }
+        // Don't pile up repeats when a manage sequence was slow.
+        r.next = (r.next + Duration::from_micros(1_000_000 / rate)).max(now);
+        let (seat, cmd) = (r.seat.clone(), r.cmd.clone());
+        let pending = self.binding_actions.entry(seat).or_default();
+        if !pending.contains(&cmd) {
+            pending.push(cmd);
+        }
+        true
+    }
+}
+
 impl Dispatch<RiverXkbBindingV1, ObjectId> for State {
     fn event(
         state: &mut Self,
@@ -2299,11 +2384,25 @@ impl Dispatch<RiverXkbBindingV1, ObjectId> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let river_xkb_binding_v1::Event::Pressed = event {
-            let Some(s) = state.seats.iter().find(|s| &s.proxy.id() == seat_id) else { return };
-            if let Some((_, cmd)) = s.xkb.iter().find(|(b, _)| b == proxy) {
-                let cmd = cmd.clone();
+        match event {
+            river_xkb_binding_v1::Event::Pressed => {
+                let Some(s) = state.seats.iter().find(|s| &s.proxy.id() == seat_id) else { return };
+                let Some(i) = s.xkb.iter().position(|(b, _)| b == proxy) else { return };
+                let cmd = s.xkb[i].1.clone();
+                let repeat = s.xkb_meta.get(i).is_some_and(|m| m.2);
+                let k = &state.config.keyboard;
+                state.repeating = (repeat && k.repeat_rate > 0).then(|| Repeat {
+                    seat: seat_id.clone(),
+                    binding: proxy.clone(),
+                    cmd: cmd.clone(),
+                    next: Instant::now() + Duration::from_millis(k.repeat_delay.max(0) as u64),
+                });
                 state.binding_actions.entry(seat_id.clone()).or_default().push(cmd);
+            }
+            river_xkb_binding_v1::Event::Released | river_xkb_binding_v1::Event::StopRepeat => {
+                if state.repeating.as_ref().is_some_and(|r| &r.binding == proxy) {
+                    state.repeating = None;
+                }
             }
         }
     }

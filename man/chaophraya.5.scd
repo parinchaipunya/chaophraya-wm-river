@@ -41,7 +41,9 @@ The file has these sections, all optional:
 Unknown sections and keys are errors, so typos don't go unnoticed. Check a file
 with *chaophraya check-config*, and apply it with the *reload* command (bound
 to Super+Shift+r in the default configuration). A file that fails to load is
-rejected and the running configuration is kept.
+rejected and the running configuration is kept. A file that fails to load
+when chaophraya starts is replaced by the built-in default for that session,
+with the error shown as a notification.
 
 A reload applies everything except *[autostart]* *exec*, which only runs at
 startup. Keyboard and input settings are re-sent to river; new rules apply to
@@ -114,7 +116,7 @@ Colours are *"#rrggbb"* or *"#rrggbbaa"*.
 :< *Default*
 |  *focused*
 :  border of the focused window
-:  *#ff6b00*
+:  *#add8e6*
 |  *unfocused*
 :  border of other windows
 :  *#505050*
@@ -151,7 +153,8 @@ Colours are *"#rrggbb"* or *"#rrggbbaa"*.
 	See *xkeyboard-config*(7). Default: empty.
 
 *repeat_rate* = _integer_
-	Key repeat rate, in keys per second. Default: *25*.
+	Key repeat rate, in keys per second. Default: *25*. Also the rate of
+	repeating key bindings (see *BINDINGS*); *0* turns that off.
 
 *repeat_delay* = _integer_
 	Delay before keys start repeating, in milliseconds. Default: *600*.
@@ -209,6 +212,14 @@ session is locked, e.g. for media keys:
 	"locked:XF86AudioMute" = "spawn pamixer --toggle-mute"
 
 All other bindings are disabled while the session is locked.
+
+Holding the keys of a *resize* binding resizes on and on, at the keyboard's
+*repeat_delay* and *repeat_rate*. Prefix any other binding with *repeat:* to
+make it repeat the same way, e.g. for volume keys (prefixes combine):
+
+	"locked:repeat:XF86AudioRaiseVolume" = "spawn pamixer -i 5"
+
+Other bindings run once per press.
 
 The commands are those of *chaophraya*(1), *COMMANDS*. A *spawn* command runs
 with *sh -c*, so pipes and *$(...)* work. When a bound command fails (e.g. a

@@ -43,7 +43,8 @@ Chao Phraya WM, <code>[s]</code> falls back to sway, <code>[$]</code> opens a sh
 - Keyboard layouts (xkb, e.g. `us,th`), repeat rate and libinput settings
   (touchpad tap, natural scroll, acceleration, ...).
 - Key bindings that keep working on any keyboard layout; `locked:` bindings that
-  stay active on the lock screen (media keys).
+  stay active on the lock screen (media keys); hold a resize binding to keep
+  resizing, and make others repeat with `repeat:`.
 - **IPC**: `chaophraya msg <command>`, JSON state streaming for status bars, and
   a `chaophraya waybar` subcommand that feeds waybar custom modules.
 
@@ -58,6 +59,7 @@ are included. [Integration](#integration) shows how to connect them.
 | `crates/chaophraya-tree` | The tiling tree: pure Rust, no Wayland, unit tested |
 | `crates/chaophraya/default-config.toml` | The built-in default config (also a template for your own) |
 | `crates/chaophraya/protocol/` | river's protocol XML files the bindings are generated from |
+| `wallpaper/` | The default wallpaper and the Python script that draws it |
 | `man/` | Manual pages in scdoc format: `chaophraya(1)` and the config file, `chaophraya(5)` |
 
 ## Requirements
@@ -65,7 +67,8 @@ are included. [Integration](#integration) shows how to connect them.
 - **river 0.5 or newer** (Arch: `river`; note it conflicts with `river-classic`)
 - **Rust** (stable, with cargo) to build
 - At runtime: a font for title bars (`noto-fonts` by default; configurable) and
-  `libnotify` (`notify-send`, used to report failed reloads).
+  `libnotify` (`notify-send`, used to report failed reloads); `swaybg` for the
+  default config's wallpaper.
 
 ## Build and install
 
@@ -88,6 +91,16 @@ scdoc < man/chaophraya.5.scd > ~/.local/share/man/man5/chaophraya.5
 man chaophraya          # the program, its commands and IPC
 man 5 chaophraya        # the config file
 ```
+
+The default config shows `wallpaper/wallpaper.png` with swaybg (`pacman -S swaybg`):
+
+```sh
+install -Dm644 wallpaper/wallpaper.png ~/.local/share/chaophraya/wallpaper.png
+```
+
+`wallpaper/make-wallpaper.py` draws it (a river at night, in the default border
+colour); it needs `python-numpy` and `python-pillow`. Run it with `-W`/`-H` for
+another size, or change it and draw your own.
 
 ## Getting started
 
@@ -126,7 +139,10 @@ cp crates/chaophraya/default-config.toml ~/.config/chaophraya/config.toml
 chaophraya check-config               # reports mistakes with line numbers
 ```
 
-Without a config file the built-in default is used. Edit and press
+Without a config file the built-in default is used. A config that fails
+to load at login doesn't leave you without a window manager: chaophraya starts
+with the built-in default and shows the error as a notification (and in the
+log); fix the file and reload. Edit and press
 `Super+Shift+r` (or run `chaophraya msg reload`) to reload; a failed reload keeps
 the running config and reports the error (as a notification when triggered by a
 key, printed when run with `chaophraya msg`). A new chaophraya

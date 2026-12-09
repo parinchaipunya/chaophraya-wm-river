@@ -26,13 +26,25 @@ usage:
 ";
 
 fn run_wm() -> Result<(), String> {
-    let config = Config::load()?;
+    // A broken config must not leave the session without a window manager:
+    // start with the built-in default and say so.
+    let (config, config_error) = match Config::load() {
+        Ok(c) => (c, None),
+        Err(e) => {
+            eprintln!("chaophraya: {e}");
+            eprintln!("chaophraya: starting with the built-in default config");
+            (Config::parse(config::DEFAULT_CONFIG)?, Some(e))
+        }
+    };
     let conn = Connection::connect_to_env().map_err(|e| format!("cannot connect to Wayland: {e}"))?;
     let mut queue = conn.new_event_queue();
     let qh = queue.handle();
     conn.display().get_registry(&qh, ());
 
     let mut state = State::new(config);
+    if let Some(e) = &config_error {
+        state.notify_error_later(&format!("Config error, using the built-in default config:\n{e}"));
+    }
     queue.roundtrip(&mut state).map_err(|e| e.to_string())?;
     if let Some(e) = state.exit.take() {
         return Err(e);
@@ -61,7 +73,8 @@ fn run_wm() -> Result<(), String> {
             .map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 })
             .collect();
         // Wake up now and then to reap children even when idle.
-        let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 1000) };
+        let timeout = state.repeat_timeout().map_or(1000, |t| t.min(1000));
+        let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
         if n < 0 {
             let err = std::io::Error::last_os_error();
             if err.kind() != std::io::ErrorKind::Interrupted {
@@ -77,7 +90,7 @@ fn run_wm() -> Result<(), String> {
         } else {
             drop(guard);
         }
-        if server.poll(&mut state) {
+        if state.repeat_due() | server.poll(&mut state) {
             if let Some(wm) = &state.wm {
                 wm.manage_dirty();
             }

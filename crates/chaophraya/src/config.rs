@@ -133,7 +133,7 @@ struct RawColors {
 impl Default for RawColors {
     fn default() -> Self {
         RawColors {
-            focused: "#ff6b00".into(),
+            focused: "#add8e6".into(),
             unfocused: "#505050".into(),
             urgent: "#d08770".into(),
             sticky: "#5fb3b3".into(),
@@ -260,6 +260,8 @@ pub struct Binding {
     pub locked: bool,
     /// Binding mode it belongs to; None: the default mode.
     pub mode: Option<String>,
+    /// Run again and again while the key is held (`repeat:`, and resize).
+    pub repeat: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -295,10 +297,16 @@ pub fn parse_mods(spec: &[&str]) -> Result<Modifiers, String> {
 }
 
 fn parse_binding(key: &str, command: &str) -> Result<Binding, String> {
-    let (locked, key) = match key.strip_prefix("locked:") {
-        Some(k) => (true, k),
-        None => (false, key),
-    };
+    let (mut locked, mut repeat, mut key) = (false, false, key);
+    loop {
+        if let Some(k) = key.strip_prefix("locked:") {
+            (locked, key) = (true, k);
+        } else if let Some(k) = key.strip_prefix("repeat:") {
+            (repeat, key) = (true, k);
+        } else {
+            break;
+        }
+    }
     let parts: Vec<&str> = key.split('+').map(str::trim).collect();
     let (name, mods) = parts.split_last().ok_or("empty key")?;
     let mods = parse_mods(mods)?;
@@ -311,7 +319,10 @@ fn parse_binding(key: &str, command: &str) -> Result<Binding, String> {
     if sym.raw() == 0 {
         return Err(format!("unknown key '{name}'"));
     }
-    Ok(Binding { mods, keysym: sym.raw(), command: Command::parse(command)?, locked, mode: None })
+    let command = Command::parse(command)?;
+    // Resizing step by step is what holding a key is for.
+    let repeat = repeat || matches!(command, Command::Resize { .. });
+    Ok(Binding { mods, keysym: sym.raw(), command, locked, mode: None, repeat })
 }
 
 impl Config {
@@ -324,7 +335,12 @@ impl Config {
     }
 
     /// Load the user's config, or the built-in default if there is none.
+    /// CHAOPHRAYA_DEFAULT_CONFIG=1 (unadvertised, for trying the defaults)
+    /// ignores the user's file, reloads included.
     pub fn load() -> Result<Config, String> {
+        if std::env::var_os("CHAOPHRAYA_DEFAULT_CONFIG").is_some_and(|v| v == "1") {
+            return Self::parse(DEFAULT_CONFIG);
+        }
         let path = Self::path();
         match std::fs::read_to_string(&path) {
             Ok(text) => Self::parse(&text).map_err(|e| format!("{}: {e}", path.display())),
@@ -467,6 +483,8 @@ mod tests {
             [bindings]
             "Super+Shift+h" = "move left"
             "locked:XF86AudioMute" = "spawn pamixer -t"
+            "repeat:locked:XF86AudioRaiseVolume" = "spawn pamixer -i 5"
+            "Super+Ctrl+l" = "resize shrink width 10 px"
             [[rules]]
             app_id = "pavu.*"
             floating = true
@@ -479,6 +497,10 @@ mod tests {
         assert_eq!(b.mods, Modifiers::Mod4 | Modifiers::Shift);
         assert_eq!(b.keysym, 0x68);
         assert!(c.bindings.iter().any(|b| b.locked));
+        let vol = c.bindings.iter().find(|b| b.keysym == 0x1008ff13).unwrap();
+        assert!(vol.locked && vol.repeat);
+        assert!(c.bindings.iter().find(|b| matches!(b.command, Command::Resize { .. })).unwrap().repeat);
+        assert!(!b.repeat);
         assert!(c.rules[0].matches("pavucontrol", "x"));
         assert!(!c.rules[0].matches("xpavucontrol", "x"));
         assert_eq!(c.rules[0].size, Some(Size::Percent(40, 30)));
