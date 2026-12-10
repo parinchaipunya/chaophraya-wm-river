@@ -94,6 +94,10 @@ pub struct General {
     /// appears: it stays on but gets no workspace and is skipped by focus,
     /// moves and cursor warps, until `output NAME unpark`. Empty: no parking.
     pub park_outputs_except: Vec<String>,
+    /// Size (percent of the output's usable area, [width, height]) of a
+    /// window made floating with `floating toggle`, centred. Unset: it keeps
+    /// its tiled size and place. A rule's size/size_percent wins.
+    pub floating_size_percent: Option<[i32; 2]>,
 }
 
 impl Default for General {
@@ -109,6 +113,7 @@ impl Default for General {
             title_format: "{title}".into(),
             mouse_warping: "output".into(),
             park_outputs_except: Vec::new(),
+            floating_size_percent: None,
         }
     }
 }
@@ -440,6 +445,11 @@ impl Config {
                 raw.general.mouse_warping
             ));
         }
+        if let Some(p) = raw.general.floating_size_percent {
+            if p.iter().any(|v| !(1..=100).contains(v)) {
+                return Err(format!("general.floating_size_percent must be 1-100, not {p:?}"));
+            }
+        }
         let floating_mod = parse_mods(&raw.general.floating_modifier.split('+').collect::<Vec<_>>())?;
         Ok(Config {
             general: raw.general,
@@ -467,6 +477,15 @@ mod tests {
         let ret = c.bindings.iter().find(|b| b.command == Command::Spawn("foot".into())).unwrap();
         assert_eq!(ret.mods, Modifiers::Mod4);
         assert_eq!(ret.keysym, 0xff0d); // Return
+    }
+
+    #[test]
+    fn floating_size_percent() {
+        let c = Config::parse("[general]\nfloating_size_percent = [60, 60]\n").unwrap();
+        assert_eq!(c.general.floating_size_percent, Some([60, 60]));
+        assert_eq!(Config::parse("").unwrap().general.floating_size_percent, None);
+        assert!(Config::parse("[general]\nfloating_size_percent = [0, 60]\n").is_err());
+        assert!(Config::parse("[general]\nfloating_size_percent = [60, 160]\n").is_err());
     }
 
     #[test]

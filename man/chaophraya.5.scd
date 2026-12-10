@@ -65,6 +65,12 @@ windows opened from then on.
 	Focus the window under the cursor when the cursor moves onto it.
 	Default: *true*.
 
+*floating_size_percent* = [_width_, _height_]
+	Size of a window made floating with *floating toggle*, in percent of the
+	output's usable area; the window is centred. A rule's *size* or
+	*size_percent* takes precedence. Unset (the default): the window keeps
+	its tiled size and place.
+
 *floating_modifier* = _string_
 	Modifier for mouse window management: held with the left button it drags
 	floating windows; with the right button it resizes floating windows or, on

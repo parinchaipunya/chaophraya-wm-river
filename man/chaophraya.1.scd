@@ -137,7 +137,9 @@ modelled on sway's.
 
 *focus* *left*|*right*|*up*|*down*
 	Focus the neighbouring window. At the edge of a workspace, focus moves to
-	the workspace on the next output in that direction.
+	the workspace on the next output in that direction. From a floating
+	window, focus moves to the nearest floating window in that direction
+	(by window centres); use *focus mode_toggle* to get back to the tiled ones.
 
 *focus mode_toggle*
 	Switch focus between tiled and floating windows.

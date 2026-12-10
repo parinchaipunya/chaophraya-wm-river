@@ -843,7 +843,11 @@ impl State {
                         self.focus_region_or_output(ws, *dir);
                     }
                 }
-                Some((_, true, _)) => {}
+                Some((id, true, _)) => {
+                    if let Some(t) = self.floating_in_dir(id, *dir) {
+                        self.set_focus(Some(t));
+                    }
+                }
                 None => self.focus_region_or_output(self.current_ws(), *dir),
             },
             Command::FocusModeToggle => {
@@ -926,6 +930,14 @@ impl State {
                         w.float = w.last_cell.inset(bw);
                         w.float_placed = w.float.w > 0;
                         w.proposed = None;
+                        // A rule's size, or floating_size_percent: centred
+                        // at that size (see arrange) instead of in place.
+                        if w.float_size.is_none() {
+                            w.float_size = self.config.general.floating_size_percent.map(|[pw, ph]| Size::Percent(pw, ph));
+                        }
+                        if w.float_size.is_some() {
+                            w.float_placed = false;
+                        }
                     }
                     self.set_focus(Some(id));
                 }
@@ -1635,6 +1647,30 @@ impl State {
                 }
             }
         }
+    }
+
+    /// The shown floating window nearest to `from` in direction `dir` (by
+    /// window centres), for `focus <dir>` on a floating window.
+    fn floating_in_dir(&self, from: WinId, dir: chaophraya_tree::Dir) -> Option<WinId> {
+        use chaophraya_tree::Dir;
+        let centre = |r: &chaophraya_tree::Rect| (r.x + r.w / 2, r.y + r.h / 2);
+        let (fx, fy) = centre(&self.windows.get(&from)?.float);
+        self.windows
+            .iter()
+            .filter(|(id, w)| **id != from && w.floating && !w.fullscreen && w.shown == Some(true))
+            .filter_map(|(id, w)| {
+                let (x, y) = centre(&w.float);
+                // Distance along the direction, and off to the side.
+                let (along, side) = match dir {
+                    Dir::Left => (fx - x, (y - fy).abs()),
+                    Dir::Right => (x - fx, (y - fy).abs()),
+                    Dir::Up => (fy - y, (x - fx).abs()),
+                    Dir::Down => (y - fy, (x - fx).abs()),
+                };
+                (along > 0).then_some((along + 2 * side, *id))
+            })
+            .min()
+            .map(|(_, id)| id)
     }
 
     fn pending_actions_of(&mut self, si: usize) -> &mut Vec<Command> {
