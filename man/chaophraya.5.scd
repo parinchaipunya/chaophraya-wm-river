@@ -65,6 +65,27 @@ windows opened from then on.
 	Focus the window under the cursor when the cursor moves onto it.
 	Default: *true*.
 
+*max_columns* = _integer_
+	Columns mode: a workspace is a row of at most this many columns, like
+	dwm's master and stack, but each column can be split, stacked or tabbed.
+	*move left*/*right* moves a window to the neighbouring column (a window
+	that is a column of its own swaps places with that column), or opens a
+	new column at the edge while there is room; *move up*/*down* stays in
+	the column. Nothing splits a column left-right: *splith* does nothing,
+	and *layout splith* (or *layout toggle split* towards it) only applies
+	to the row of columns. At the edge of the workspace, moves go to the
+	next output, as usual. *0* (the default): no limit, sway's tree.
+
+*unstack_on_move* = _boolean_
+	Moving a window past the last (or first) window of a stacked container
+	with *move down* (*move up*), or of a tabbed one with *move right*
+	(*move left*), separates it from the others: it goes below (above, or
+	beside) them, and they stay stacked or tabbed; a single remaining window
+	is a plain window again, so a stack of two becomes a plain split. A
+	separated tab that would exceed *max_columns* joins the neighbouring
+	column instead. Default: *false*: the window leaves the container, as
+	in sway.
+
 *floating_size_percent* = [_width_, _height_]
 	Size of a window made floating with *floating toggle*, in percent of the
 	output's usable area; the window is centred. A rule's *size* or

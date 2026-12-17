@@ -98,6 +98,14 @@ pub struct General {
     /// window made floating with `floating toggle`, centred. Unset: it keeps
     /// its tiled size and place. A rule's size/size_percent wins.
     pub floating_size_percent: Option<[i32; 2]>,
+    /// Columns mode: a workspace is a row of at most this many columns, and
+    /// no command splits a column left-right (see chaophraya-tree's
+    /// `set_max_columns`). 0: no limit (sway's tree).
+    pub max_columns: usize,
+    /// Moving a window past the end of a stacked (up/down) or tabbed
+    /// (left/right) container separates it from the rest, which stay
+    /// stacked/tabbed, instead of taking it out the sway way.
+    pub unstack_on_move: bool,
 }
 
 impl Default for General {
@@ -114,6 +122,8 @@ impl Default for General {
             mouse_warping: "output".into(),
             park_outputs_except: Vec::new(),
             floating_size_percent: None,
+            max_columns: 0,
+            unstack_on_move: false,
         }
     }
 }
@@ -486,6 +496,8 @@ mod tests {
         assert_eq!(Config::parse("").unwrap().general.floating_size_percent, None);
         assert!(Config::parse("[general]\nfloating_size_percent = [0, 60]\n").is_err());
         assert!(Config::parse("[general]\nfloating_size_percent = [60, 160]\n").is_err());
+        assert_eq!(Config::parse("[general]\nmax_columns = 2\n").unwrap().general.max_columns, 2);
+        assert!(Config::parse("[general]\nunstack_on_move = true\n").unwrap().general.unstack_on_move);
     }
 
     #[test]

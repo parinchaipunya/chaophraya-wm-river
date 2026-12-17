@@ -153,6 +153,12 @@ pub struct Tree<W> {
     /// Gap used by the last `arrange` (resizes are relative to the space
     /// left after gaps).
     last_gap: i32,
+    /// Most columns (children of a left-right root) that moving a window out
+    /// of a column may make; 0: no limit. See `set_max_columns`.
+    max_columns: usize,
+    /// Moving a window past the end of its stacked/tabbed container turns
+    /// the container back into a split instead. See `set_unstack_on_move`.
+    unstack_on_move: bool,
 }
 
 impl<W: Copy + Eq + Debug> Default for Tree<W> {
@@ -163,7 +169,7 @@ impl<W: Copy + Eq + Debug> Default for Tree<W> {
 
 impl<W: Copy + Eq + Debug> Tree<W> {
     pub fn new() -> Self {
-        Tree { nodes: Vec::new(), free: Vec::new(), root: None, last_gap: 0 }
+        Tree { nodes: Vec::new(), free: Vec::new(), root: None, last_gap: 0, max_columns: 0, unstack_on_move: false }
     }
 
     // ---- arena helpers ----------------------------------------------------
@@ -547,11 +553,36 @@ impl<W: Copy + Eq + Debug> Tree<W> {
     /// Move window `w` one step in `dir`, sway style: swap with a neighbouring
     /// window, enter a neighbouring container, or leave the current container.
     /// Returns false if nothing changed.
+    /// Columns mode for `n` > 0: the tree is a row (left-right root) of at
+    /// most `n` columns, and nothing inside a column is split left-right.
+    /// `move_dir` left/right goes between columns (`move_across_columns`),
+    /// up/down stays inside the column; `set_layout`, `toggle_split` and
+    /// `split` refuse what would break that. 0: sway's tree, no limit.
+    pub fn set_max_columns(&mut self, n: usize) {
+        self.max_columns = n;
+    }
+
+    /// When on, moving a window past the first or last window of a stacked
+    /// (up/down) or tabbed (left/right) container separates it from the
+    /// rest, which stays stacked (or tabbed), beside them in a split along
+    /// the same axis; a stack left with one window becomes a plain window.
+    /// Off: the window leaves the container the sway way.
+    pub fn set_unstack_on_move(&mut self, on: bool) {
+        self.unstack_on_move = on;
+    }
+
     pub fn move_dir(&mut self, w: W, dir: Dir) -> bool {
         let Some(node) = self.find(w) else { return false };
+        if self.max_columns > 0 && dir.axis() == Axis::H {
+            return self.move_across_columns(w, node, dir);
+        }
         let mut cur = node;
         loop {
             let Some((p, i)) = self.index_in_parent(cur) else {
+                // Columns mode: up/down never leave the column.
+                if self.max_columns > 0 {
+                    return false;
+                }
                 // `cur` is the root. Either the window already sits at the
                 // edge of a root split along `dir`, or no ancestor runs along
                 // `dir` and the window goes beside everything else.
@@ -572,6 +603,32 @@ impl<W: Copy + Eq + Debug> Tree<W> {
             if self.layout_of(p).map(Layout::axis) == Some(dir.axis()) {
                 let n = self.children(p).len();
                 let next = if dir.forward() { i + 1 } else { i.wrapping_sub(1) };
+                if cur == node
+                    && next >= n
+                    && self.unstack_on_move
+                    && matches!(self.layout_of(p), Some(Layout::Stacking | Layout::Tabbed))
+                {
+                    // Separate the window from the rest of the stack, beside
+                    // it in a split along `dir`; a stack of one dissolves.
+                    let split = Layout::split_for(dir.axis());
+                    self.detach_raw(node);
+                    let stack = if Some(p) == self.root {
+                        self.wrap_root(split);
+                        self.children(p)[0]
+                    } else {
+                        p
+                    };
+                    let (gp, gi) = match self.index_in_parent(stack) {
+                        // Already in a split along `dir`: sit beside the stack.
+                        Some((gp, gi)) if self.layout_of(gp) == Some(split) => (gp, gi),
+                        _ => (self.wrap(stack, split), 0),
+                    };
+                    let at = if dir.forward() { gi + 1 } else { gi };
+                    self.attach(gp, at, node);
+                    self.normalize(stack);
+                    self.set_focus(w);
+                    return true;
+                }
                 if cur == node {
                     if next < n {
                         let sib = self.children(p)[next];
@@ -605,6 +662,90 @@ impl<W: Copy + Eq + Debug> Tree<W> {
         }
     }
 
+    /// `move left/right` in columns mode (`max_columns` > 0): the workspace is
+    /// a row of at most `max_columns` columns. A window inside a column joins
+    /// the neighbouring column, or opens a new column at the edge while there
+    /// is room; a window that is a column of its own swaps places with the
+    /// neighbouring column. Tabs are reordered first.
+    fn move_across_columns(&mut self, w: W, node: NodeId, dir: Dir) -> bool {
+        let fwd = dir.forward();
+        if let Some((p, i)) = self.index_in_parent(node) {
+            if self.layout_of(p) == Some(Layout::Tabbed) {
+                let next = if fwd { i + 1 } else { i.wrapping_sub(1) };
+                if next < self.children(p).len() {
+                    self.children_mut(p).swap(i, next);
+                    self.set_focus(w);
+                    return true;
+                }
+            }
+        }
+        let Some(root) = self.root else { return false };
+        if self.len() < 2 {
+            return false;
+        }
+        // A single column may be the root itself: make it a row of one.
+        if self.layout_of(root) != Some(Layout::SplitH) {
+            self.wrap_root(Layout::SplitH);
+        }
+        let cols = self.children(root).to_vec();
+        let n = cols.len();
+        let mut col = node;
+        while self.n(col).parent != Some(root) {
+            col = self.n(col).parent.expect("window outside the root");
+        }
+        let c = cols.iter().position(|&x| x == col).expect("column");
+        let target = if fwd { c + 1 } else { c.wrapping_sub(1) };
+        let moved = if col == node {
+            // A window that is a column of its own swaps with the next column.
+            if target < n {
+                self.children_mut(root).swap(c, target);
+            }
+            target < n
+        } else if target < n || n < self.max_columns {
+            let old = self.detach_raw(node);
+            if target < n {
+                self.join_column(cols[target], node);
+            } else {
+                self.attach(root, if fwd { n } else { 0 }, node);
+            }
+            self.normalize(old);
+            true
+        } else {
+            false
+        };
+        // A row of one column goes back to being that column.
+        self.normalize(root);
+        if moved {
+            self.set_focus(w);
+        }
+        moved
+    }
+
+    /// Put `node` into column `col`, after the column's focused window.
+    fn join_column(&mut self, col: NodeId, node: NodeId) {
+        if self.is_leaf(col) {
+            let c = self.wrap(col, Layout::SplitV);
+            self.attach(c, 1, node);
+        } else {
+            let at = self.focus_index(col) + 1;
+            self.attach(col, at, node);
+        }
+    }
+
+    /// In columns mode, whether container `p` may take `layout`: the row of
+    /// columns stays a row of at most `max_columns`, and nothing inside a
+    /// column is split left-right.
+    fn layout_allowed(&self, p: NodeId, layout: Layout) -> bool {
+        if self.max_columns == 0 {
+            return true;
+        }
+        let is_root = Some(p) == self.root;
+        if layout == Layout::SplitH {
+            return is_root && self.children(p).len() <= self.max_columns;
+        }
+        !(is_root && self.layout_of(p) == Some(Layout::SplitH))
+    }
+
     fn focus_index(&self, id: NodeId) -> usize {
         match &self.n(id).kind {
             Kind::Container { focus, children, .. } => (*focus).min(children.len().saturating_sub(1)),
@@ -618,6 +759,9 @@ impl<W: Copy + Eq + Debug> Tree<W> {
     pub fn set_layout(&mut self, w: W, layout: Layout) -> bool {
         let Some(id) = self.find(w) else { return false };
         let Some(p) = self.n(id).parent else { return false };
+        if !self.layout_allowed(p, layout) {
+            return false;
+        }
         self.set_layout_raw(p, layout);
         true
     }
@@ -633,6 +777,9 @@ impl<W: Copy + Eq + Debug> Tree<W> {
             Kind::Container { last_split, .. } => *last_split,
             Kind::Leaf(_) => return false,
         };
+        if !self.layout_allowed(p, next) {
+            return false;
+        }
         self.set_layout_raw(p, next);
         true
     }
@@ -643,6 +790,17 @@ impl<W: Copy + Eq + Debug> Tree<W> {
         let Some(id) = self.find(w) else { return false };
         let Some(p) = self.n(id).parent else { return false };
         let layout = Layout::split_for(axis);
+        if self.max_columns > 0 {
+            // Columns mode: no left-right splits; `splitv` on a window that
+            // is a column of its own makes that column ready to stack.
+            if axis == Axis::H {
+                return false;
+            }
+            if Some(p) == self.root && self.layout_of(p) == Some(Layout::SplitH) {
+                self.wrap(id, layout);
+                return true;
+            }
+        }
         if self.children(p).len() == 1 {
             self.set_layout_raw(p, layout);
         } else {
@@ -946,6 +1104,172 @@ mod tests {
         t.check();
         assert_eq!(t.describe(), "V[3 H[1 2]]");
         assert_eq!(t.focused(), Some(3));
+    }
+
+    #[test]
+    fn max_columns_keeps_two_columns() {
+        let mut t = tree(&[1, 2, 3]); // H[1 V[2 3]]
+        t.set_max_columns(2);
+        assert!(t.move_dir(3, Dir::Left)); // joins column 1 instead of a third column
+        t.check();
+        assert_eq!(t.describe(), "H[V[1 3] 2]");
+        assert_eq!(t.focused(), Some(3));
+        assert!(t.move_dir(3, Dir::Right)); // and back into the right column
+        t.check();
+        assert_eq!(t.describe(), "H[1 V[2 3]]");
+        t.set_focus(2);
+        assert!(!t.move_dir(2, Dir::Right)); // right edge: nothing to join
+        assert_eq!(t.describe(), "H[1 V[2 3]]");
+        t.set_max_columns(0); // no limit: a third column, as before
+        assert!(t.move_dir(3, Dir::Left));
+        assert_eq!(t.describe(), "H[1 3 2]");
+    }
+
+    /// Columns mode: no sequence of opens, closes, moves, layout changes and
+    /// splits ever gives more than `max_columns` side-by-side columns.
+    #[test]
+    fn columns_mode_never_exceeds_max_columns() {
+        fn has_h_below(t: &Tree<u32>, id: NodeId) -> bool {
+            match &t.n(id).kind {
+                Kind::Leaf(_) => false,
+                Kind::Container { layout, children, .. } => {
+                    *layout == Layout::SplitH || children.iter().any(|&c| has_h_below(t, c))
+                }
+            }
+        }
+        fn columns(t: &Tree<u32>) -> usize {
+            let Some(root) = t.root else { return 0 };
+            if t.layout_of(root) == Some(Layout::SplitH) {
+                assert!(!t.children(root).iter().any(|&c| has_h_below(t, c)), "split inside a column: {}", t.describe());
+                t.children(root).len()
+            } else {
+                assert!(!has_h_below(t, root), "left-right split in a single column: {}", t.describe());
+                1
+            }
+        }
+        let dirs = [Dir::Left, Dir::Right, Dir::Up, Dir::Down];
+        let layouts = [Layout::SplitH, Layout::SplitV, Layout::Stacking, Layout::Tabbed];
+        for seed in 1..=3000u64 {
+            let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+            let mut rnd = |n: usize| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x % n as u64) as usize
+            };
+            let mut t: Tree<u32> = Tree::new();
+            t.set_max_columns(2);
+            t.set_unstack_on_move(seed % 2 == 0);
+            let mut next = 1;
+            for _ in 0..80 {
+                let ws = t.windows();
+                let pick = if ws.is_empty() { None } else { Some(ws[rnd(ws.len())]) };
+                match (rnd(9), pick) {
+                    (0 | 1, _) | (_, None) => {
+                        if let Some(w) = pick {
+                            t.set_focus(w);
+                        }
+                        t.insert(next);
+                        next += 1;
+                    }
+                    (2, Some(w)) => {
+                        t.remove(w);
+                    }
+                    (3 | 4 | 5, Some(w)) => {
+                        t.move_dir(w, dirs[rnd(4)]);
+                    }
+                    (6, Some(w)) => {
+                        t.set_layout(w, layouts[rnd(4)]);
+                    }
+                    (7, Some(w)) => {
+                        t.split(w, if rnd(2) == 0 { Axis::H } else { Axis::V });
+                    }
+                    (_, Some(w)) => {
+                        if rnd(2) == 0 {
+                            t.toggle_split(w);
+                        } else {
+                            t.set_focus(w);
+                        }
+                    }
+                }
+                t.check();
+                assert!(columns(&t) <= 2, "seed {seed}: {}", t.describe());
+            }
+        }
+    }
+
+    #[test]
+    fn columns_mode_swaps_a_lone_window_column() {
+        let mut t = tree(&[1, 2, 3]); // H[1 V[2 3]]
+        t.set_max_columns(2);
+        assert!(t.move_dir(1, Dir::Right));
+        t.check();
+        assert_eq!(t.describe(), "H[V[2 3] 1]");
+        assert!(!t.move_dir(1, Dir::Right)); // right edge
+        assert!(!t.move_dir(1, Dir::Down)); // stays in its column
+        assert!(!t.split(1, Axis::H));
+        assert!(!t.set_layout(2, Layout::SplitH)); // inside a column
+        assert_eq!(t.describe(), "H[V[2 3] 1]");
+    }
+
+    #[test]
+    fn unstack_on_move() {
+        let mut t = tree(&[1, 2, 3]); // H[1 V[2 3]], focus 3
+        t.set_unstack_on_move(true);
+        assert!(t.set_layout(3, Layout::Stacking));
+        assert_eq!(t.describe(), "H[1 S[2 3]]");
+        assert!(t.move_dir(3, Dir::Down)); // past the end: back to a split
+        t.check();
+        assert_eq!(t.describe(), "H[1 V[2 3]]");
+        assert_eq!(t.focused(), Some(3));
+        assert!(t.set_layout(3, Layout::Stacking));
+        assert!(t.move_dir(3, Dir::Up)); // inside the stack: reorders
+        assert_eq!(t.describe(), "H[1 S[3 2]]");
+        assert!(t.move_dir(3, Dir::Up)); // past the top
+        assert_eq!(t.describe(), "H[1 V[3 2]]");
+        assert!(t.set_layout(3, Layout::Tabbed));
+        assert!(t.move_dir(3, Dir::Left)); // first tab, moving left: a column of its own
+        t.check();
+        assert_eq!(t.describe(), "H[1 3 2]");
+        // ... unless that makes too many columns: then it joins the next one.
+        let mut t = tree(&[1, 2, 3]);
+        t.set_unstack_on_move(true);
+        t.set_max_columns(2);
+        assert!(t.set_layout(3, Layout::Tabbed)); // H[1 T[2 3]]
+        t.set_focus(2);
+        assert!(t.move_dir(2, Dir::Left));
+        t.check();
+        assert_eq!(t.describe(), "H[V[1 2] 3]");
+        // More than two: the moved window leaves, the rest stays stacked.
+        let mut t = tree(&[1, 2, 3, 4]); // H[1 V[2 3 4]]
+        t.set_unstack_on_move(true);
+        assert!(t.set_layout(4, Layout::Stacking));
+        assert!(t.move_dir(4, Dir::Down));
+        t.check();
+        assert_eq!(t.describe(), "H[1 V[S[2 3] 4]]");
+        assert_eq!(t.focused(), Some(4));
+        assert!(t.move_dir(4, Dir::Up)); // back into the stack, at its end
+        t.check();
+        assert_eq!(t.describe(), "H[1 S[2 3 4]]");
+        t.set_focus(2);
+        assert!(t.move_dir(2, Dir::Up)); // the top one, upwards
+        t.check();
+        assert_eq!(t.describe(), "H[1 V[2 S[3 4]]]");
+        // A whole-workspace stack.
+        let mut t = tree(&[1, 2, 3]);
+        t.set_unstack_on_move(true);
+        assert!(t.move_dir(3, Dir::Up)); // H[1 V[3 2]]
+        let mut t = tree(&[1, 2]); // H[1 2]
+        t.set_unstack_on_move(true);
+        assert!(t.set_layout(2, Layout::Stacking)); // S[1 2] at the root
+        assert!(t.move_dir(2, Dir::Down));
+        t.check();
+        assert_eq!(t.describe(), "V[1 2]");
+        t.set_unstack_on_move(false); // off: sway's behaviour
+        let mut t = tree(&[1, 2, 3]);
+        assert!(t.set_layout(3, Layout::Stacking));
+        assert!(t.move_dir(3, Dir::Down));
+        assert_eq!(t.describe(), "V[H[1 2] 3]");
     }
 
     #[test]

@@ -213,6 +213,7 @@ pub struct State {
 
 impl State {
     pub fn new(config: Config) -> State {
+        let (max_columns, unstack) = (config.general.max_columns, config.general.unstack_on_move);
         State {
             config,
             wm: None,
@@ -230,7 +231,14 @@ impl State {
             outputs: Vec::new(),
             output_names: HashMap::new(),
             seats: Vec::new(),
-            trees: (0..=MAX_WORKSPACE).map(|_| Tree::new()).collect(),
+            trees: (0..=MAX_WORKSPACE)
+                .map(|_| {
+                    let mut t = Tree::new();
+                    t.set_max_columns(max_columns);
+                    t.set_unstack_on_move(unstack);
+                    t
+                })
+                .collect(),
             ws_focus: vec![None; MAX_WORKSPACE as usize + 1],
             focused: None,
             focused_output: None,
@@ -821,6 +829,10 @@ impl State {
             Command::Reload => {
                 let config = Config::load()?;
                 self.config = config;
+                for t in &mut self.trees {
+                    t.set_max_columns(self.config.general.max_columns);
+                    t.set_unstack_on_move(self.config.general.unstack_on_move);
+                }
                 if !self.config.modes.contains(&self.mode) {
                     self.mode = "default".into();
                 }
