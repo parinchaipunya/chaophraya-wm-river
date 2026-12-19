@@ -49,6 +49,8 @@ pub struct Window {
     pub app_id: String,
     pub title: String,
     has_parent: bool,
+    /// The window this one is a dialog of.
+    parent: Option<WinId>,
     fixed_size: bool,
     pub ws: u8,
     pub floating: bool,
@@ -579,6 +581,14 @@ impl State {
             self.focused = w;
             self.state_changed = true;
         }
+    }
+
+    /// Whether the focused window is a dialog of `id`, or a dialog of such a
+    /// dialog. The pointer passing over `id` then leaves the focus alone.
+    fn focus_in_dialog_of(&self, id: WinId) -> bool {
+        let parent = |w: WinId| self.windows.get(&w).and_then(|w| w.parent);
+        // River guarantees there are no loops; the limit is for stale ids.
+        std::iter::successors(self.focused.and_then(parent), |w| parent(*w)).take(16).any(|w| w == id)
     }
 
     /// Best window to focus on workspace `ws`.
@@ -1403,6 +1413,12 @@ impl State {
             }
             if self.ws_visible(self.windows[&id].ws) {
                 self.set_focus(Some(id));
+                // River reports pointer movement only with the next manage
+                // sequence: movement from before the window opened must not
+                // give the focus back to the window under the pointer.
+                for seat in &mut self.seats {
+                    seat.pointer_moved = false;
+                }
             } else {
                 self.ws_focus[ws as usize] = Some(id);
             }
@@ -1564,7 +1580,7 @@ impl State {
             if moved && self.config.general.focus_follows_mouse {
                 if let Some(id) = self.seats[si].hovered {
                     let visible = self.windows.get(&id).is_some_and(|w| w.shown == Some(true));
-                    if visible && matches!(self.seats[si].op, Op::None) {
+                    if visible && matches!(self.seats[si].op, Op::None) && !self.focus_in_dialog_of(id) {
                         if self.focused != Some(id) {
                             self.seats[si].hover_focus = Some(id);
                         }
@@ -2159,6 +2175,7 @@ impl Dispatch<RiverWindowManagerV1, ()> for State {
                         app_id: String::new(),
                         title: String::new(),
                         has_parent: false,
+                        parent: None,
                         fixed_size: false,
                         ws: 1,
                         floating: false,
@@ -2251,6 +2268,10 @@ impl Dispatch<RiverWindowV1, ()> for State {
         use river_window_v1::Event;
         let Some(id) = state.by_proxy.get(&proxy.id()).copied() else { return };
         let focused = state.focused == Some(id);
+        let parent_id = match &event {
+            Event::Parent { parent: Some(p) } => state.by_proxy.get(&p.id()).copied(),
+            _ => None,
+        };
         let Some(w) = state.windows.get_mut(&id) else { return };
         match event {
             Event::Closed => w.closed = true,
@@ -2266,7 +2287,10 @@ impl Dispatch<RiverWindowV1, ()> for State {
                 w.title = title.unwrap_or_default();
                 state.state_changed |= focused;
             }
-            Event::Parent { parent } => w.has_parent = parent.is_some(),
+            Event::Parent { parent } => {
+                w.has_parent = parent.is_some();
+                w.parent = parent_id;
+            }
             Event::FullscreenRequested { output } => w.fullscreen_req = Some(output),
             Event::ExitFullscreenRequested => w.exit_fullscreen_req = true,
             Event::PointerMoveRequested { seat } => w.move_req = Some(seat),

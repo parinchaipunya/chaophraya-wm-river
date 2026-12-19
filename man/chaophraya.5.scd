@@ -62,7 +62,9 @@ windows opened from then on.
 	Default: *0*.
 
 *focus_follows_mouse* = _boolean_
-	Focus the window under the cursor when the cursor moves onto it.
+	Focus the window under the cursor when the cursor moves onto it. While
+	a dialog has the focus, moving the cursor over the window it belongs to
+	leaves the focus on the dialog; a click still focuses that window.
 	Default: *true*.
 
 *max_columns* = _integer_
